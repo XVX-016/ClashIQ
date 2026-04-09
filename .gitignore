@@ -56,6 +56,10 @@ backend_uvicorn.out.log
 backend_uvicorn.err.log
 frontend_next.out.log
 frontend_next.err.log
+celerybeat-schedule
+celerybeat-schedule.bak
+celerybeat-schedule.dat
+celerybeat-schedule.dir
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
