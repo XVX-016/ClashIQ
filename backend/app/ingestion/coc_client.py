@@ -1,7 +1,6 @@
 ﻿from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
@@ -10,12 +9,20 @@ import httpx
 from backend.app.settings import get_settings
 
 
-@dataclass(slots=True)
-class CocApiError(Exception):
-    message: str
-    status_code: int | None = None
-    endpoint: str | None = None
-    body: str | None = None
+class CoCError(Exception):
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        endpoint: str | None = None,
+        body: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+        self.endpoint = endpoint
+        self.body = body
 
     def __str__(self) -> str:
         detail = self.message
@@ -26,16 +33,26 @@ class CocApiError(Exception):
         return detail
 
 
-class CocNotInWarError(CocApiError):
+class CoCIPBlockedError(CoCError):
     pass
 
 
-class CocPrivateDataError(CocApiError):
+class CoCPrivateError(CoCError):
     pass
 
 
-class CocRateLimitError(CocApiError):
+class CoCNotFoundError(CoCError):
     pass
+
+
+class CoCRateLimitError(CoCError):
+    pass
+
+
+CocApiError = CoCError
+CocNotInWarError = CoCNotFoundError
+CocPrivateDataError = CoCPrivateError
+CocRateLimitError = CoCRateLimitError
 
 
 class ClashOfClansClient:
@@ -77,6 +94,15 @@ class ClashOfClansClient:
     async def get_clan(self, clan_tag: str) -> dict[str, Any]:
         return await self._request_json(f"/clans/{self._encode_tag(clan_tag)}")
 
+    async def search_clans(self, name: str, *, limit: int = 10) -> dict[str, Any]:
+        return await self._request_json(
+            "/clans",
+            params={
+                "name": name,
+                "limit": max(1, min(limit, 50)),
+            },
+        )
+
     async def get_current_war(self, clan_tag: str) -> dict[str, Any]:
         return await self._request_json(
             f"/clans/{self._encode_tag(clan_tag)}/currentwar",
@@ -106,16 +132,17 @@ class ClashOfClansClient:
         self,
         endpoint: str,
         *,
-        not_found_error: type[CocApiError] = CocApiError,
+        params: dict[str, Any] | None = None,
+        not_found_error: type[CoCError] = CoCError,
         not_found_message: str = "Clash of Clans API resource was not found",
     ) -> dict[str, Any]:
-        last_rate_limit_error: CocRateLimitError | None = None
+        last_rate_limit_error: CoCRateLimitError | None = None
 
         for attempt in range(self._max_retries + 1):
             try:
-                response = await self._client.get(endpoint)
+                response = await self._client.get(endpoint, params=params)
             except httpx.HTTPError as exc:
-                raise CocApiError(
+                raise CoCError(
                     "Clash of Clans API transport error",
                     endpoint=endpoint,
                     body=str(exc),
@@ -133,11 +160,22 @@ class ClashOfClansClient:
                 )
 
             if response.status_code == 403:
-                raise CocPrivateDataError(
-                    "Clash of Clans API resource is private or inaccessible",
+                response_body = response.text[:500]
+                lowered_body = response_body.lower()
+                if "ipnotallowed" in lowered_body or "accessdenied" in lowered_body:
+                    raise CoCIPBlockedError(
+                        "CoC API key IP mismatch. Your server IP is not whitelisted. "
+                        "Go to developer.clashofclans.com and create a new key "
+                        f"with your current IP. endpoint={endpoint}",
+                        status_code=response.status_code,
+                        endpoint=endpoint,
+                        body=response_body,
+                    )
+                raise CoCPrivateError(
+                    f"Clan is private or inaccessible (status=403) endpoint={endpoint}",
                     status_code=response.status_code,
                     endpoint=endpoint,
-                    body=response.text[:500],
+                    body=response_body,
                 )
 
             if response.status_code == 429:
@@ -149,7 +187,7 @@ class ClashOfClansClient:
                     except ValueError:
                         wait_seconds = self._backoff_base * (2**attempt)
 
-                last_rate_limit_error = CocRateLimitError(
+                last_rate_limit_error = CoCRateLimitError(
                     "Clash of Clans API rate limit exceeded",
                     status_code=response.status_code,
                     endpoint=endpoint,
@@ -160,7 +198,7 @@ class ClashOfClansClient:
                 await asyncio.sleep(wait_seconds)
                 continue
 
-            raise CocApiError(
+            raise CoCError(
                 "Clash of Clans API request failed",
                 status_code=response.status_code,
                 endpoint=endpoint,
@@ -169,4 +207,4 @@ class ClashOfClansClient:
 
         if last_rate_limit_error is not None:
             raise last_rate_limit_error
-        raise CocApiError("Clash of Clans API request failed without a response", endpoint=endpoint)
+        raise CoCError("Clash of Clans API request failed without a response", endpoint=endpoint)

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from celery.utils.log import get_task_logger
@@ -19,7 +20,12 @@ fallback_logger = logging.getLogger(__name__)
 
 async def _poll_wars_by_state(state: str) -> list[dict[str, Any]]:
     async with AsyncSessionFactory() as session:
-        result = await session.execute(select(War.clan_tag).where(War.state == state))
+        stmt = select(War.clan_tag).where(War.state == state).distinct()
+        if state == "inWar":
+            cutoff = datetime.now(timezone.utc) - timedelta(days=2)
+            stmt = stmt.where(War.start_time.is_not(None), War.start_time > cutoff)
+
+        result = await session.execute(stmt)
         clan_tags = [row[0] for row in result.all()]
         if not clan_tags:
             return []

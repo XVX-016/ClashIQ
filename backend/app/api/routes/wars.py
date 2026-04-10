@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from fastapi.responses import JSONResponse
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.db.models import PlayerSnapshot, PlayerWarRating, PredictionRun, War, WarAttack, WarMember
@@ -23,6 +25,7 @@ from backend.app.simulation.simulator import WarSimulator
 router = APIRouter(tags=["wars", "ingest"])
 DEFAULT_MODEL_VERSION = "heuristic-v1"
 TRAINED_ATTACK_MODEL_PATH = Path(__file__).resolve().parents[4] / "models" / "attack_model_v1.joblib"
+logger = logging.getLogger(__name__)
 
 
 def _normalize_tag(tag: str | None) -> str:
@@ -34,14 +37,27 @@ def _is_montecarlo_version(model_version: str) -> bool:
     return normalized.startswith("montecarlo-") or normalized >= "montecarlo-v1"
 
 
-async def _load_latest_player_snapshot(player_tag: str, db_session: AsyncSession) -> PlayerSnapshot | None:
-    stmt = (
+async def _load_latest_player_snapshot(
+    player_tag: str,
+    db_session: AsyncSession,
+    *,
+    war_time: datetime | None = None,
+) -> PlayerSnapshot | None:
+    stmt = select(PlayerSnapshot).where(PlayerSnapshot.player_tag == _normalize_tag(player_tag))
+    if war_time is not None:
+        stmt = stmt.where(PlayerSnapshot.captured_at <= war_time)
+    stmt = stmt.order_by(PlayerSnapshot.captured_at.desc()).limit(1)
+    snapshot = (await db_session.execute(stmt)).scalar_one_or_none()
+    if snapshot is not None or war_time is None:
+        return snapshot
+
+    fallback_stmt = (
         select(PlayerSnapshot)
         .where(PlayerSnapshot.player_tag == _normalize_tag(player_tag))
         .order_by(PlayerSnapshot.captured_at.desc())
         .limit(1)
     )
-    return (await db_session.execute(stmt)).scalar_one_or_none()
+    return (await db_session.execute(fallback_stmt)).scalar_one_or_none()
 
 
 def _fallback_snapshot_payload(member: WarMember) -> dict[str, Any]:
@@ -68,11 +84,14 @@ def _resolve_home_payloads(war: War) -> tuple[dict[str, Any], dict[str, Any]]:
 async def _build_side_feature_bundle(
     war_members: list[WarMember],
     db_session: AsyncSession,
+    *,
+    war_time: datetime | None = None,
+    prefer_ratings: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, float]]:
     player_features: list[dict[str, Any]] = []
     player_tags = [_normalize_tag(member.player_tag) for member in war_members if member.player_tag]
     rating_map: dict[str, PlayerWarRating] = {}
-    if player_tags:
+    if prefer_ratings and player_tags:
         ratings = (
             await db_session.execute(
                 select(PlayerWarRating).where(PlayerWarRating.player_tag.in_(player_tags))
@@ -82,7 +101,12 @@ async def _build_side_feature_bundle(
 
     for member in war_members:
         normalized_tag = _normalize_tag(member.player_tag)
-        snapshot = await _load_latest_player_snapshot(normalized_tag, db_session)
+        snapshot = await _load_latest_player_snapshot(normalized_tag, db_session, war_time=war_time)
+        if snapshot is None:
+            logger.warning(
+                "Missing player snapshot for %s in war bundle; using war-member fallback payload",
+                normalized_tag,
+            )
         features = build_player_features(snapshot or _fallback_snapshot_payload(member))
         rating = rating_map.get(normalized_tag)
         features["map_position"] = member.map_position or 0
@@ -184,6 +208,7 @@ def _serialize_attacks(attacks: list[WarAttack], home_tags: set[str], opp_tags: 
                 "stars": attack.stars,
                 "destruction": float(attack.destruction),
                 "clan_side": clan_side,
+                "created_at": attack.created_at.isoformat() if attack.created_at else None,
             }
         )
     return serialized
@@ -375,6 +400,32 @@ def _predict_attack_outcome(attack_model: Any, attacker_ctx: dict[str, Any], def
     return attack_model(attacker_ctx, defender_ctx)
 
 
+def _compute_outcome_summary(home_payload: dict[str, Any], opp_payload: dict[str, Any]) -> dict[str, float | str]:
+    home_stars = float(home_payload.get("stars", 0) or 0.0)
+    opp_stars = float(opp_payload.get("stars", 0) or 0.0)
+    home_destruction = float(home_payload.get("destructionPercentage", home_payload.get("destruction", 0.0)) or 0.0)
+    opp_destruction = float(opp_payload.get("destructionPercentage", opp_payload.get("destruction", 0.0)) or 0.0)
+
+    if home_stars > opp_stars or (home_stars == opp_stars and home_destruction > opp_destruction):
+        outcome = "win"
+        actual_value = 1.0
+    elif opp_stars > home_stars or (home_stars == opp_stars and opp_destruction > home_destruction):
+        outcome = "loss"
+        actual_value = 0.0
+    else:
+        outcome = "draw"
+        actual_value = 0.5
+
+    return {
+        "outcome": outcome,
+        "actual_value": actual_value,
+        "home_stars": home_stars,
+        "opp_stars": opp_stars,
+        "home_destruction": home_destruction,
+        "opp_destruction": opp_destruction,
+    }
+
+
 async def _upsert_prediction_run(
     war_id: str,
     model_version: str,
@@ -420,6 +471,24 @@ async def _upsert_prediction_run(
     return existing
 
 
+def _serialize_prediction_run(prediction_run: PredictionRun | None) -> dict[str, Any] | None:
+    if prediction_run is None:
+        return None
+
+    return {
+        "id": prediction_run.id,
+        "war_id": prediction_run.war_id,
+        "generated_at": prediction_run.generated_at.isoformat() if prediction_run.generated_at else None,
+        "model_version": prediction_run.model_version,
+        "win_prob_home": float(prediction_run.win_prob_home),
+        "exp_home_stars": float(prediction_run.exp_home_stars),
+        "exp_opp_stars": float(prediction_run.exp_opp_stars),
+        "exp_home_destruction": float(prediction_run.exp_home_destruction),
+        "exp_opp_destruction": float(prediction_run.exp_opp_destruction),
+        "calibration_bucket": prediction_run.calibration_bucket,
+    }
+
+
 def _translate_ingest_error(exc: Exception) -> HTTPException:
     if isinstance(exc, CocNotInWarError):
         return HTTPException(status_code=404, detail=str(exc))
@@ -428,6 +497,76 @@ def _translate_ingest_error(exc: Exception) -> HTTPException:
     if isinstance(exc, CocApiError):
         return HTTPException(status_code=502, detail=str(exc))
     return HTTPException(status_code=500, detail=str(exc))
+
+
+@router.get("/wars/{war_id}/debug")
+async def get_war_debug(
+    war_id: str,
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    war = await db_session.get(War, war_id)
+    if war is None:
+        raise HTTPException(status_code=404, detail=f"War {war_id} was not found")
+
+    war_members = (
+        await db_session.execute(select(WarMember).where(WarMember.war_id == war_id))
+    ).scalars().all()
+    home_members = [member for member in war_members if member.clan_side == "home"]
+    opp_members = [member for member in war_members if member.clan_side == "opponent"]
+
+    attacks_logged = int(
+        (
+            await db_session.execute(
+                select(func.count(WarAttack.id)).where(WarAttack.war_id == war_id)
+            )
+        ).scalar_one()
+        or 0
+    )
+
+    home_tags = [_normalize_tag(member.player_tag) for member in home_members if member.player_tag]
+    player_snapshots = 0
+    if home_tags:
+        player_snapshots = int(
+            (
+                await db_session.execute(
+                    select(func.count(PlayerSnapshot.id)).where(PlayerSnapshot.player_tag.in_(home_tags))
+                )
+            ).scalar_one()
+            or 0
+        )
+
+    latest_prediction = (
+        await db_session.execute(
+            select(PredictionRun)
+            .where(PredictionRun.war_id == war_id)
+            .order_by(PredictionRun.generated_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    _, home_clan_features = await _build_side_feature_bundle(home_members, db_session)
+    _, opp_clan_features = await _build_side_feature_bundle(opp_members, db_session)
+
+    return {
+        "war": {
+            "war_id": war.war_id,
+            "state": war.state,
+            "clan_tag": war.clan_tag,
+            "opponent_tag": war.opponent_tag,
+            "team_size": war.team_size,
+            "attacks_per_member": war.attacks_per_member,
+            "start_time": war.start_time.isoformat() if war.start_time else None,
+        },
+        "members_home": len(home_members),
+        "members_opp": len(opp_members),
+        "attacks_logged": attacks_logged,
+        "player_snapshots": player_snapshots,
+        "latest_prediction": _serialize_prediction_run(latest_prediction),
+        "feature_check": {
+            "home_clan_features": home_clan_features,
+            "opp_clan_features": opp_clan_features,
+        },
+    }
 
 
 @router.get("/wars/{war_id}/forecast")
@@ -519,16 +658,26 @@ async def get_war_forecast(
             normalized_model_version = DEFAULT_MODEL_VERSION
             attack_model_source = "heuristic_live"
 
-    saved_run = await _upsert_prediction_run(war_id, normalized_model_version, prediction, db_session)
+    saved_run: PredictionRun | None = None
+    try:
+        saved_run = await _upsert_prediction_run(war_id, normalized_model_version, prediction, db_session)
+    except Exception:
+        logger.exception(
+            "Failed to persist prediction_run for war %s with model %s",
+            war_id,
+            normalized_model_version,
+        )
+        await db_session.rollback()
+
     response = {
         "war_id": war_id,
         "state": war.state,
         "team_size": team_size,
-        "win_prob_home": float(saved_run.win_prob_home),
-        "exp_home_stars": float(saved_run.exp_home_stars),
-        "exp_opp_stars": float(saved_run.exp_opp_stars),
-        "exp_home_destruction": float(saved_run.exp_home_destruction),
-        "exp_opp_destruction": float(saved_run.exp_opp_destruction),
+        "win_prob_home": float(saved_run.win_prob_home) if saved_run is not None else float(prediction["win_prob"]),
+        "exp_home_stars": float(saved_run.exp_home_stars) if saved_run is not None else float(prediction["exp_home_stars"]),
+        "exp_opp_stars": float(saved_run.exp_opp_stars) if saved_run is not None else float(prediction["exp_opp_stars"]),
+        "exp_home_destruction": float(saved_run.exp_home_destruction) if saved_run is not None else float(prediction["exp_home_destruction"]),
+        "exp_opp_destruction": float(saved_run.exp_opp_destruction) if saved_run is not None else float(prediction["exp_opp_destruction"]),
         "model_version": normalized_model_version,
         "confidence": prediction["confidence"],
         "attack_model_source": attack_model_source,
@@ -716,6 +865,191 @@ async def get_war_roster(
     }
 
 
+@router.get("/wars/{war_id}/report")
+async def get_war_report(
+    war_id: str,
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    war = await db_session.get(War, war_id)
+    if war is None:
+        raise HTTPException(status_code=404, detail=f"War {war_id} was not found")
+
+    war_members = (
+        await db_session.execute(select(WarMember).where(WarMember.war_id == war_id))
+    ).scalars().all()
+    if not war_members:
+        raise HTTPException(status_code=400, detail="No war members found. Ingest the war before requesting a report.")
+
+    home_members = [member for member in war_members if member.clan_side == "home"]
+    opp_members = [member for member in war_members if member.clan_side == "opponent"]
+    home_payload, opp_payload = _resolve_home_payloads(war)
+    outcome_summary = _compute_outcome_summary(home_payload, opp_payload)
+
+    home_player_features, _ = await _build_side_feature_bundle(
+        home_members,
+        db_session,
+        war_time=war.start_time,
+        prefer_ratings=False,
+    )
+    opp_player_features, _ = await _build_side_feature_bundle(
+        opp_members,
+        db_session,
+        war_time=war.start_time,
+        prefer_ratings=False,
+    )
+    home_feature_map = {
+        _normalize_tag(str(feature.get("player_tag") or "")): feature
+        for feature in home_player_features
+        if feature.get("player_tag")
+    }
+    opp_feature_map = {
+        _normalize_tag(str(feature.get("player_tag") or "")): feature
+        for feature in opp_player_features
+        if feature.get("player_tag")
+    }
+
+    attacks = (
+        await db_session.execute(
+            select(WarAttack)
+            .where(WarAttack.war_id == war_id)
+            .order_by(WarAttack.attack_order.asc().nullslast(), WarAttack.id.asc())
+        )
+    ).scalars().all()
+    home_tags = {_normalize_tag(member.player_tag) for member in home_members}
+    opp_tags = {_normalize_tag(member.player_tag) for member in opp_members}
+    serialized_attacks = _serialize_attacks(attacks, home_tags, opp_tags)
+
+    prediction_runs = (
+        await db_session.execute(
+            select(PredictionRun)
+            .where(PredictionRun.war_id == war_id)
+            .order_by(PredictionRun.generated_at.asc())
+        )
+    ).scalars().all()
+    latest_run = prediction_runs[-1] if prediction_runs else None
+    predicted_win_prob = float(latest_run.win_prob_home) if latest_run is not None else 0.5
+    if predicted_win_prob > 0.55:
+        predicted_outcome = "win"
+    elif predicted_win_prob < 0.45:
+        predicted_outcome = "loss"
+    else:
+        predicted_outcome = "draw"
+
+    actual_outcome = str(outcome_summary["outcome"])
+    if actual_outcome == "draw":
+        was_correct = abs(predicted_win_prob - 0.5) <= 0.1
+    else:
+        was_correct = predicted_outcome == actual_outcome
+
+    home_raw_members = {
+        _normalize_tag(member.get("tag")): member
+        for member in home_payload.get("members", []) or []
+        if member.get("tag")
+    }
+    player_performance: dict[str, dict[str, Any]] = {}
+    for member in home_members:
+        normalized_tag = _normalize_tag(member.player_tag)
+        feature = home_feature_map.get(normalized_tag, {})
+        raw_member = home_raw_members.get(normalized_tag, {})
+        player_performance[normalized_tag] = {
+            "player_tag": normalized_tag,
+            "name": raw_member.get("name") or normalized_tag,
+            "map_position": int(member.map_position or feature.get("map_position", raw_member.get("mapPosition", 0)) or 0),
+            "town_hall_level": int(
+                feature.get(
+                    "town_hall_level",
+                    member.town_hall_level or raw_member.get("townhallLevel", raw_member.get("townHallLevel", 1)),
+                )
+                or 1
+            ),
+            "expected_stars": 0.0,
+            "actual_stars": 0,
+            "delta": 0.0,
+        }
+
+    attack_model, attack_model_source = _load_attack_model("montecarlo-v1")
+    home_damage_map: dict[str, float] = {}
+    home_attacks = [attack for attack in serialized_attacks if attack.get("clan_side") == "home"]
+    for index, attack in enumerate(home_attacks, start=1):
+        attacker_tag = _normalize_tag(attack.get("attacker_tag"))
+        defender_tag = _normalize_tag(attack.get("defender_tag"))
+        attacker_feature = home_feature_map.get(attacker_tag)
+        defender_feature = opp_feature_map.get(defender_tag)
+        if attacker_feature is None or defender_feature is None:
+            continue
+
+        attack_order = int(attack.get("attack_order") or index)
+        attacker_ctx, defender_ctx = _build_attack_context(
+            attacker_feature,
+            defender_feature,
+            next_attack_order=attack_order,
+            base_already_damaged_pct=float(home_damage_map.get(defender_tag, 0.0)),
+        )
+        expected_outcome = _predict_attack_outcome(attack_model, attacker_ctx, defender_ctx)
+        performance = player_performance.setdefault(
+            attacker_tag,
+            {
+                "player_tag": attacker_tag,
+                "name": attacker_tag,
+                "map_position": int(attacker_feature.get("map_position", 0) or 0),
+                "town_hall_level": int(attacker_feature.get("town_hall_level", 1) or 1),
+                "expected_stars": 0.0,
+                "actual_stars": 0,
+                "delta": 0.0,
+            },
+        )
+        performance["expected_stars"] = float(performance["expected_stars"]) + float(expected_outcome.get("expected_stars", 0.0))
+        performance["actual_stars"] = int(performance["actual_stars"]) + int(attack.get("stars", 0) or 0)
+        home_damage_map[defender_tag] = max(home_damage_map.get(defender_tag, 0.0), float(attack.get("destruction", 0.0) or 0.0))
+
+    player_rows = list(player_performance.values())
+    for row in player_rows:
+        row["expected_stars"] = round(float(row["expected_stars"]), 2)
+        row["delta"] = round(float(row["actual_stars"]) - float(row["expected_stars"]), 2)
+    player_rows.sort(key=lambda row: (row["map_position"], row["player_tag"]))
+
+    ranked_by_delta = sorted(player_rows, key=lambda row: float(row["delta"]), reverse=True)
+    top_overperformers = [row["player_tag"] for row in ranked_by_delta[:3]]
+    bottom_underperformers = [row["player_tag"] for row in sorted(player_rows, key=lambda row: float(row["delta"]))[:3]]
+
+    return {
+        "war_id": war_id,
+        "state": war.state,
+        "war_type": war.war_type,
+        "attacks_per_member": int(war.attacks_per_member or 2),
+        "war_date": (war.end_time or war.start_time or datetime.now(timezone.utc)).isoformat(),
+        "home_name": home_payload.get("name") or war.clan_tag,
+        "opponent_name": opp_payload.get("name") or war.opponent_tag,
+        "result": {
+            "outcome": actual_outcome,
+            "home_stars": int(outcome_summary["home_stars"]),
+            "opp_stars": int(outcome_summary["opp_stars"]),
+            "home_destruction": round(float(outcome_summary["home_destruction"]), 2),
+            "opp_destruction": round(float(outcome_summary["opp_destruction"]), 2),
+        },
+        "prediction_accuracy": {
+            "predicted_outcome": predicted_outcome,
+            "actual_outcome": actual_outcome,
+            "predicted_win_prob": round(predicted_win_prob, 6),
+            "prediction_error": round(abs(predicted_win_prob - float(outcome_summary["actual_value"])), 6),
+            "brier_score": round((predicted_win_prob - float(outcome_summary["actual_value"])) ** 2, 6),
+            "was_correct": was_correct,
+            "model_version": latest_run.model_version if latest_run is not None else DEFAULT_MODEL_VERSION,
+        },
+        "forecast_timeline": [
+            {
+                "generated_at": run.generated_at.isoformat(),
+                "win_prob_home": float(run.win_prob_home),
+            }
+            for run in prediction_runs
+        ],
+        "player_performance": player_rows,
+        "top_overperformers": top_overperformers,
+        "bottom_underperformers": bottom_underperformers,
+        "attack_model_source": attack_model_source,
+    }
+
+
 @router.post("/wars/{war_id}/finalize")
 async def finalize_war(
     war_id: str,
@@ -751,8 +1085,24 @@ async def ingest_war_endpoint(
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     try:
-        return await ingest_war(clan_tag, db_session)
+        result = await ingest_war(clan_tag, db_session)
     except Exception as exc:  # noqa: BLE001
         raise _translate_ingest_error(exc) from exc
+
+    if result.get("status") == "notInWar":
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "notInWar",
+                "message": "This clan is not currently in a war.",
+                "war_id": None,
+            },
+        )
+
+    return {
+        "status": "ok",
+        "war_id": result.get("war_id"),
+        "state": result.get("state"),
+    }
 
 

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 900" width="100%" height="100%" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <pattern id="stone-grid" width="60" height="60" patternUnits="userSpaceOnUse">
+      <rect width="60" height="60" fill="#1A0A04" />
+      <rect x="1" y="1" width="58" height="58" rx="4" fill="#221008" />
+      <path d="M30 1v58M1 30h58" stroke="rgba(0,0,0,0.12)" stroke-width="1" />
+    </pattern>
+    <filter id="soft-glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="8" />
+    </filter>
+  </defs>
+
+  <rect width="1440" height="900" fill="#1A0A04" />
+  <rect width="1440" height="900" fill="url(#stone-grid)" opacity="0.92" />
+
+  <polygon points="0,180 220,120 430,230 360,420 110,470 0,350" fill="#2C1408" opacity="0.72" />
+  <polygon points="280,70 640,0 860,140 760,310 470,340 240,220" fill="#3A1A08" opacity="0.58" />
+  <polygon points="1010,50 1320,110 1440,280 1385,470 1110,500 930,290" fill="#2C1408" opacity="0.66" />
+  <polygon points="160,580 430,490 640,580 590,820 280,900 70,770" fill="#3A1A08" opacity="0.6" />
+  <polygon points="760,520 1030,430 1290,540 1210,790 920,860 690,700" fill="#2C1408" opacity="0.62" />
+  <polygon points="1120,620 1360,590 1440,700 1440,900 1180,900 1020,780" fill="#3A1A08" opacity="0.55" />
+
+  <g fill="rgba(245,200,66,0.08)" filter="url(#soft-glow)">
+    <circle cx="150" cy="150" r="6" />
+    <circle cx="305" cy="260" r="4" />
+    <circle cx="510" cy="180" r="5" />
+    <circle cx="690" cy="95" r="4" />
+    <circle cx="875" cy="255" r="6" />
+    <circle cx="1040" cy="165" r="4" />
+    <circle cx="1225" cy="315" r="5" />
+    <circle cx="1315" cy="210" r="4" />
+    <circle cx="190" cy="610" r="5" />
+    <circle cx="365" cy="690" r="4" />
+    <circle cx="555" cy="610" r="6" />
+    <circle cx="750" cy="760" r="5" />
+    <circle cx="920" cy="610" r="4" />
+    <circle cx="1080" cy="705" r="6" />
+    <circle cx="1260" cy="660" r="5" />
+    <circle cx="1340" cy="790" r="4" />
+    <circle cx="640" cy="430" r="3.5" />
+    <circle cx="840" cy="400" r="3.5" />
+    <circle cx="980" cy="560" r="3.5" />
+    <circle cx="440" cy="500" r="3.5" />
+  </g>
+</svg>

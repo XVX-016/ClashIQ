@@ -9,7 +9,79 @@ export class ApiError extends Error {
   }
 }
 
-const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+const BASE = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000").replace(/\/$/, "");
+
+interface ErrorResponseBody {
+  detail?: string;
+}
+
+interface HealthResponse {
+  status: string;
+  version?: string;
+  service?: string;
+}
+
+export type ClanSearchItem = {
+  tag: string;
+  name: string;
+  clan_level: number;
+  member_count: number;
+  war_league: string;
+};
+
+export type ClanSearchResponse = {
+  items: ClanSearchItem[];
+  warning?: string | null;
+};
+
+export type TrackedClanResponse = {
+  clan_tag: string;
+  name: string;
+  clan_level: number;
+  member_count: number;
+  war_league: string;
+  last_war: {
+    war_id: string;
+    state: string;
+    outcome: "win" | "loss" | "draw";
+    result_label: string;
+    home_stars: number;
+    opp_stars: number;
+  } | null;
+};
+
+export type ClanInfoResponse = {
+  clan_tag: string;
+  name: string;
+  clan_level: number;
+  member_count: number;
+  war_league: string;
+  description: string;
+  last_war: {
+    war_id: string;
+    state: string;
+    outcome: "win" | "loss" | "draw";
+    result_label: string;
+    home_stars: number;
+    opp_stars: number;
+  } | null;
+};
+
+export type ClanWarListItem = {
+  war_id: string;
+  state: string;
+  start_time: string | null;
+  end_time: string | null;
+  opponent_tag: string;
+  home_stars: number;
+  opp_stars: number;
+  win_prob_final: number | null;
+};
+
+export type ClanWarsResponse = {
+  clan_tag: string;
+  items: ClanWarListItem[];
+};
 
 export type WarAttack = {
   attack_order?: number | null;
@@ -18,6 +90,7 @@ export type WarAttack = {
   stars: number;
   destruction: number;
   clan_side?: "home" | "opponent" | null;
+  created_at?: string | null;
 };
 
 export type WarForecastResponse = {
@@ -106,11 +179,10 @@ export type IngestClanResponse = {
 };
 
 export type IngestWarResponse = {
-  war_id: string;
-  war_type: string;
-  changed: boolean;
-  attacks_seen: number;
-  attacks_inserted: number;
+  status: "ok" | "notInWar";
+  war_id: string | null;
+  state?: string;
+  message?: string;
 };
 
 export type PlayerRatingResponse = {
@@ -137,8 +209,50 @@ export type FinalizeWarResponse = {
   };
 };
 
+export type WarReportResponse = {
+  war_id: string;
+  state: string;
+  war_type: string;
+  attacks_per_member: number;
+  war_date: string;
+  home_name: string;
+  opponent_name: string;
+  result: {
+    outcome: "win" | "loss" | "draw";
+    home_stars: number;
+    opp_stars: number;
+    home_destruction: number;
+    opp_destruction: number;
+  };
+  prediction_accuracy: {
+    predicted_outcome: "win" | "loss" | "draw";
+    actual_outcome: "win" | "loss" | "draw";
+    predicted_win_prob: number;
+    prediction_error: number;
+    brier_score: number;
+    was_correct: boolean;
+    model_version: string;
+  };
+  forecast_timeline: Array<{
+    generated_at: string;
+    win_prob_home: number;
+  }>;
+  player_performance: Array<{
+    player_tag: string;
+    name: string;
+    map_position: number;
+    town_hall_level: number;
+    expected_stars: number;
+    actual_stars: number;
+    delta: number;
+  }>;
+  top_overperformers: string[];
+  bottom_underperformers: string[];
+  attack_model_source?: string;
+};
+
 async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetch(`${BASE}${path}`, {
     ...init,
     headers: {
       Accept: "application/json",
@@ -150,8 +264,8 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     let detail = `Request failed with status ${response.status}`;
     try {
-      const body = await response.json();
-      detail = typeof body?.detail === "string" ? body.detail : JSON.stringify(body);
+      const body = (await response.json()) as ErrorResponseBody;
+      detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body);
     } catch {
       try {
         detail = await response.text();
@@ -166,7 +280,49 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export function getHealth() {
-  return fetchJson<{ status: string; service?: string }>("/health");
+  return fetchJson<HealthResponse>("/health");
+}
+
+export async function searchClans(query: string, limit = 8): Promise<ClanSearchResponse> {
+  const response = await fetch(`${BASE}/clans/search?q=${encodeURIComponent(query)}&limit=${limit}`, {
+    headers: {
+      Accept: "application/json",
+    },
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    let detail = `Request failed with status ${response.status}`;
+    try {
+      const body = (await response.json()) as ErrorResponseBody;
+      detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body);
+    } catch {
+      try {
+        detail = await response.text();
+      } catch {
+        detail = `Request failed with status ${response.status}`;
+      }
+    }
+    throw new ApiError(response.status, detail);
+  }
+
+  const body = (await response.json()) as { items: ClanSearchItem[] };
+  return {
+    items: body.items,
+    warning: response.headers.get("X-Search-Warning"),
+  };
+}
+
+export function trackClan(clanTag: string) {
+  return fetchJson<TrackedClanResponse>(`/clans/${encodeURIComponent(clanTag)}/track`, { method: "POST" });
+}
+
+export function getClanInfo(clanTag: string) {
+  return fetchJson<ClanInfoResponse>(`/clans/${encodeURIComponent(clanTag)}/info`);
+}
+
+export function getClanWars(clanTag: string) {
+  return fetchJson<ClanWarsResponse>(`/clans/${encodeURIComponent(clanTag)}/wars`);
 }
 
 export function getWarForecast(warId: string, modelVersion = "montecarlo-v1") {
@@ -179,6 +335,10 @@ export function getWarMatchups(warId: string, modelVersion = "montecarlo-v1") {
 
 export function getWarRoster(warId: string) {
   return fetchJson<WarRosterResponse>(`/wars/${encodeURIComponent(warId)}/roster`);
+}
+
+export function getWarReport(warId: string) {
+  return fetchJson<WarReportResponse>(`/wars/${encodeURIComponent(warId)}/report`);
 }
 
 export function ingestClan(clanTag: string) {

@@ -7,6 +7,7 @@ const tabs = [
   { label: "Forecast", slug: "forecast" },
   { label: "Impact", slug: "impact" },
   { label: "Roster", slug: "roster" },
+  { label: "Report", slug: "report" },
 ];
 
 export function WarNav({ warId }: { warId: string }) {
@@ -22,8 +23,10 @@ export function WarNav({ warId }: { warId: string }) {
           <Link
             key={tab.slug}
             href={href}
-            className={`rounded-full px-4 py-2 text-sm font-semibold transition ${
-              active ? "bg-slate-950 text-white" : "border border-slate-200 bg-white/75 text-slate-700 hover:bg-white"
+            className={`inline-flex items-center justify-center rounded-xl px-4 py-2 text-sm font-semibold transition ${
+              active
+                ? "coc-btn"
+                : "border-2 border-[var(--coc-gold-dark)] bg-black/20 text-[var(--coc-parchment)] hover:border-[var(--coc-gold)] hover:bg-black/30"
             }`}
           >
             {tab.label}

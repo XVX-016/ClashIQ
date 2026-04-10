@@ -13,7 +13,7 @@ export function ErrorPanel({ title = "Request failed", message, onRetry }: Error
       <p className="mt-3 text-sm leading-6 text-red-900/80">{message}</p>
       {onRetry ? (
         <button
-          className="mt-5 rounded-full bg-red-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-red-500"
+          className="coc-btn coc-btn-red mt-5"
           onClick={() => void onRetry()}
           type="button"
         >

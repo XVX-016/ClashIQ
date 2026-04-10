@@ -11,7 +11,7 @@ export default function WarLayout({ children, params }: { children: ReactNode; p
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.24em] text-slate-500">War Workspace</p>
-            <h1 className="mt-3 text-2xl font-semibold text-slate-900 sm:text-3xl">{warId}</h1>
+            <h1 className="coc-title mt-3 text-2xl sm:text-3xl">{warId}</h1>
             <p className="mt-2 text-sm text-slate-600">Forecast, swing analysis, and roster pressure for the same ingested war id.</p>
           </div>
           <WarNav warId={warId} />

@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-import Link from "next/link";
 
-import "./globals.css";
+import { Navbar } from "@/components/layout/Navbar";
+
+import "../styles/globals.css";
 
 export const metadata: Metadata = {
   title: "ClashIQ",
@@ -11,33 +12,33 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
-      <body className="page-shell">
-        <div className="grid-accent min-h-screen">
-          <div className="mx-auto flex min-h-screen max-w-7xl flex-col px-4 py-6 sm:px-6 lg:px-8">
-            <header className="card-panel rounded-3xl px-5 py-4 sm:px-6">
-              <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <Link href="/" className="inline-flex items-center gap-3">
-                    <span className="rounded-full bg-ember-600 px-3 py-1 text-xs font-semibold uppercase tracking-[0.24em] text-white">
-                      ClashIQ
-                    </span>
-                    <span className="text-sm font-medium text-slate-600">War Prediction System</span>
-                  </Link>
-                  <p className="mt-2 max-w-2xl text-sm text-slate-600">
-                    Forecast the result before the war ends, track live swing attacks, and compare roster pressure in one place.
-                  </p>
-                </div>
-                <nav className="flex items-center gap-3 text-sm text-slate-600">
-                  <Link className="rounded-full border border-slate-200/70 bg-white/70 px-4 py-2 transition hover:bg-white" href="/clan/new/setup">
-                    Clan Setup
-                  </Link>
-                </nav>
-              </div>
-            </header>
-            <main className="flex-1 py-6">{children}</main>
-          </div>
+    <html lang="en" style={{ backgroundColor: "var(--coc-brown-dark)" }}>
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <link
+          href="https://fonts.googleapis.com/css2?family=Lilita+One&family=Nunito:wght@400;600;700;800&display=swap"
+          rel="stylesheet"
+        />
+      </head>
+      <body className="page-shell" style={{ backgroundColor: "var(--coc-brown-dark)" }}>
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            pointerEvents: "none",
+            zIndex: 0,
+            background: "radial-gradient(ellipse at center, transparent 40%, rgba(0,0,0,0.7) 100%)",
+          }}
+        />
+        <div style={{ position: "relative", zIndex: 1 }}>
+          <Navbar />
         </div>
+        <main style={{ position: "relative", zIndex: 1 }}>
+          <div className="grid-accent min-h-screen">
+            <div className="mx-auto flex min-h-screen w-full max-w-7xl flex-col px-4 py-6 sm:px-6 lg:px-8">{children}</div>
+          </div>
+        </main>
       </body>
     </html>
   );

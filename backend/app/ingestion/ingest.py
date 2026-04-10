@@ -36,9 +36,15 @@ def _extract_town_hall_level(payload: dict[str, Any]) -> int | None:
 def _derive_war_id(
     war_payload: dict[str, Any],
     *,
+    requested_clan_tag: str,
     war_type: str,
     source_war_tag: str | None = None,
 ) -> str:
+    if war_type == "regular":
+        preparation_start_time = war_payload.get("preparationStartTime")
+        if preparation_start_time:
+            return f"{_normalize_tag(requested_clan_tag)}_{preparation_start_time}"
+
     for candidate in (source_war_tag, war_payload.get("tag"), war_payload.get("warTag")):
         normalized = _normalize_tag(candidate)
         if normalized:
@@ -238,10 +244,23 @@ async def ingest_war(
             if war_payload.get("state") == "notInWar":
                 raise CocNotInWarError("Clan is not in a regular war")
         except CocNotInWarError:
-            war_payload, source_war_tag = await _resolve_cwl_war(requested_clan_tag, client)
-            war_type = "cwl"
+            try:
+                war_payload, source_war_tag = await _resolve_cwl_war(requested_clan_tag, client)
+                war_type = "cwl"
+            except CocNotInWarError:
+                return {
+                    "war_id": None,
+                    "state": "notInWar",
+                    "status": "notInWar",
+                }
 
-        war_id = _derive_war_id(war_payload, war_type=war_type, source_war_tag=source_war_tag)
+        war_state = war_payload.get("state", "unknown")
+        war_id = _derive_war_id(
+            war_payload,
+            requested_clan_tag=requested_clan_tag,
+            war_type=war_type,
+            source_war_tag=source_war_tag,
+        )
         home_clan, opponent_clan = _resolve_sides(requested_clan_tag, war_payload)
 
         war_upsert = (
@@ -249,7 +268,7 @@ async def ingest_war(
             .values(
                 war_id=war_id,
                 war_type=war_type,
-                state=war_payload.get("state", "unknown"),
+                state=war_state,
                 clan_tag=_normalize_tag(home_clan.get("tag")),
                 opponent_tag=_normalize_tag(opponent_clan.get("tag")),
                 team_size=war_payload.get("teamSize"),
@@ -262,7 +281,7 @@ async def ingest_war(
                 index_elements=[War.war_id],
                 set_={
                     "war_type": war_type,
-                    "state": war_payload.get("state", "unknown"),
+                    "state": war_state,
                     "clan_tag": _normalize_tag(home_clan.get("tag")),
                     "opponent_tag": _normalize_tag(opponent_clan.get("tag")),
                     "team_size": war_payload.get("teamSize"),
@@ -290,7 +309,8 @@ async def ingest_war(
             await db_session.commit()
             return {
                 "war_id": war_id,
-                "war_type": war_type,
+                "state": war_state,
+                "status": "ok",
                 "changed": False,
                 "attacks_seen": payload_attack_count,
                 "attacks_inserted": 0,
@@ -340,7 +360,8 @@ async def ingest_war(
         await db_session.commit()
         return {
             "war_id": war_id,
-            "war_type": war_type,
+            "state": war_state,
+            "status": "ok",
             "changed": True,
             "attacks_seen": payload_attack_count,
             "attacks_inserted": inserted_attacks,

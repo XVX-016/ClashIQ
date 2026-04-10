@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import os
+import sys
 from logging.config import fileConfig
 from pathlib import Path
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 from dotenv import load_dotenv
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from backend.app.db.base import Base
 from backend.app.db import models  # noqa: F401
@@ -16,8 +21,7 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-load_dotenv(PROJECT_ROOT / '.env')
+load_dotenv(REPO_ROOT / '.env')
 
 
 def _sync_database_url() -> str:

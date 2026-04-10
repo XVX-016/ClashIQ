@@ -1,26 +1,56 @@
 import type { WarRosterMember } from "@/lib/api";
 
-function LadderColumn({ title, members, valueKey, accent }: { title: string; members: WarRosterMember[]; valueKey: "offense_rating" | "defense_rating"; accent: string }) {
+function trimName(name: string, maxLength = 14) {
+  return name.length > maxLength ? `${name.slice(0, maxLength - 1)}…` : name;
+}
+
+function leftBorderForRank(rank: number) {
+  if (rank === 0) {
+    return "var(--coc-gold)";
+  }
+  if (rank === 1) {
+    return "#C0C0C0";
+  }
+  if (rank === 2) {
+    return "#CD7F32";
+  }
+  return "transparent";
+}
+
+function LadderColumn({
+  title,
+  members,
+  valueKey,
+  fill,
+}: {
+  title: string;
+  members: WarRosterMember[];
+  valueKey: "offense_rating" | "defense_rating";
+  fill: string;
+}) {
   const topValue = Math.max(...members.map((member) => member[valueKey] || 0), 1);
 
   return (
-    <div className="card-panel rounded-[1.75rem] p-6">
-      <p className="text-xs font-semibold uppercase tracking-[0.24em] text-slate-500">{title}</p>
-      <div className="mt-5 space-y-4">
+    <div className="coc-card">
+      <h2 className="coc-title text-[24px]">{title}</h2>
+      <div className="mt-5 space-y-3">
         {members.map((member, index) => {
           const value = member[valueKey] || 0;
-          const width = `${Math.max((value / topValue) * 100, 8)}%`;
+          const width = `${Math.max((value / topValue) * 100, 6)}%`;
           return (
-            <div key={`${member.player_tag}-${valueKey}`}>
-              <div className="flex items-center justify-between gap-3 text-sm">
-                <div>
-                  <p className="font-semibold text-slate-900">#{index + 1} {member.name || member.player_tag}</p>
-                  <p className="text-xs text-slate-500">TH{member.town_hall_level} Â· Pos {member.map_position}</p>
-                </div>
-                <span className="font-semibold text-slate-700">{value.toFixed(0)}</span>
+            <div
+              key={`${member.player_tag}-${valueKey}`}
+              className="rounded-xl bg-black/15 px-4 py-3"
+              style={{ borderLeft: `3px solid ${leftBorderForRank(index)}` }}
+            >
+              <div className="flex items-center gap-3">
+                <span className="min-w-[22px] text-sm font-bold text-[var(--coc-gold)]">{index + 1}</span>
+                <span className="min-w-0 flex-1 truncate font-semibold text-[var(--coc-parchment)]">{trimName(member.name || member.player_tag)}</span>
+                <span className="coc-th-badge">TH{member.town_hall_level}</span>
+                <span className="min-w-[56px] text-right text-sm font-semibold text-[var(--coc-parchment)]">{value.toFixed(0)}</span>
               </div>
-              <div className="mt-2 h-3 rounded-full bg-slate-100">
-                <div className={`h-3 rounded-full ${accent}`} style={{ width }} />
+              <div className="mt-3 coc-bar-track">
+                <div className="coc-bar-fill" style={{ width, background: fill }} />
               </div>
             </div>
           );
@@ -30,11 +60,31 @@ function LadderColumn({ title, members, valueKey, accent }: { title: string; mem
   );
 }
 
-export function OffenseDefenseLadder({ homeOffense, opponentDefense }: { homeOffense: WarRosterMember[]; opponentDefense: WarRosterMember[] }) {
+export function OffenseDefenseLadder({
+  homeName,
+  opponentName,
+  homeOffense,
+  opponentDefense,
+}: {
+  homeName: string;
+  opponentName: string;
+  homeOffense: WarRosterMember[];
+  opponentDefense: WarRosterMember[];
+}) {
   return (
     <div className="grid gap-4 lg:grid-cols-2">
-      <LadderColumn title="Home Offense Ladder" members={homeOffense} valueKey="offense_rating" accent="bg-gradient-to-r from-emerald-500 to-emerald-300" />
-      <LadderColumn title="Opponent Defense Ladder" members={opponentDefense} valueKey="defense_rating" accent="bg-gradient-to-r from-orange-500 to-amber-300" />
+      <LadderColumn
+        title={`${homeName} offense`}
+        members={homeOffense}
+        valueKey="offense_rating"
+        fill="linear-gradient(90deg, var(--coc-green-dark), var(--coc-green))"
+      />
+      <LadderColumn
+        title={`${opponentName} defense`}
+        members={opponentDefense}
+        valueKey="defense_rating"
+        fill="linear-gradient(90deg, var(--coc-blue-dark), var(--coc-blue))"
+      />
     </div>
   );
 }

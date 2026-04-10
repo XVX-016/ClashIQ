@@ -15,6 +15,10 @@ function normalizeClanTag(value: string) {
   return trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
 }
 
+function buildForecastPath(warId: string) {
+  return `/war/${encodeURIComponent(warId)}/forecast`;
+}
+
 export function SetupClient({ clanTag }: { clanTag: string }) {
   const router = useRouter();
   const initial = useMemo(() => {
@@ -42,8 +46,12 @@ export function SetupClient({ clanTag }: { clanTag: string }) {
       await ingestClan(nextTag);
       setStatus("Syncing current war...");
       const war = await ingestWar(nextTag);
-      setStatus("Redirecting to live forecast...");
-      router.push(`/war/${encodeURIComponent(war.war_id)}/forecast`);
+      if (war.war_id) {
+        setStatus("Redirecting to live forecast...");
+        router.push(buildForecastPath(war.war_id));
+      } else {
+        setStatus("Clan tracked. Waiting for the next war...");
+      }
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : "Setup failed");
       setStatus("Setup failed");
@@ -56,7 +64,7 @@ export function SetupClient({ clanTag }: { clanTag: string }) {
     <section className="grid gap-6 lg:grid-cols-[1.1fr_0.9fr]">
       <div className="card-panel rounded-[2rem] p-8">
         <p className="text-xs font-semibold uppercase tracking-[0.24em] text-slate-500">Clan Setup</p>
-        <h1 className="mt-4 text-3xl font-semibold text-slate-900">Ingest a clan and jump straight into the war forecast.</h1>
+        <h1 className="coc-title mt-4 text-3xl">Ingest a clan and jump straight into the war forecast.</h1>
         <p className="mt-4 max-w-2xl text-sm leading-7 text-slate-600">
           This kicks off roster ingestion first, then fetches the current war or CWL round. Once the backend returns a war id, ClashIQ redirects you to the live forecast page.
         </p>
@@ -65,7 +73,7 @@ export function SetupClient({ clanTag }: { clanTag: string }) {
           <label className="block">
             <span className="text-sm font-semibold text-slate-700">Clan Tag</span>
             <input
-              className="mt-2 w-full rounded-2xl border border-slate-200 bg-white/85 px-4 py-3 text-base text-slate-900 outline-none transition focus:border-slate-400"
+              className="coc-input mt-2"
               disabled={isSubmitting}
               onChange={(event) => setValue(event.target.value)}
               placeholder="#ABC123"
@@ -73,7 +81,7 @@ export function SetupClient({ clanTag }: { clanTag: string }) {
             />
           </label>
           <button
-            className="rounded-full bg-slate-950 px-5 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+            className="coc-btn disabled:cursor-not-allowed disabled:opacity-60"
             disabled={isSubmitting}
             type="submit"
           >
@@ -85,7 +93,7 @@ export function SetupClient({ clanTag }: { clanTag: string }) {
       <div className="space-y-5">
         <div className="card-panel rounded-[2rem] p-6">
           <p className="text-xs font-semibold uppercase tracking-[0.24em] text-slate-500">Status</p>
-          <p className="mt-4 text-lg font-semibold text-slate-900">{status}</p>
+          <p className="coc-title mt-4 text-2xl">{status}</p>
           <p className="mt-2 text-sm text-slate-600">The setup page will redirect to `/war/[warId]/forecast` as soon as the war ingestion finishes.</p>
         </div>
         {error ? <ErrorPanel title="Setup failed" message={error} onRetry={() => setError(null)} /> : null}
